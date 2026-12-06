@@ -10,7 +10,8 @@
 // Scope vs. the C viewer (honest disclosure, matching the wasm binding's doc):
 //   - Shipped & working: load a bundled or user-picked .b3rec, transport +
 //     scrubber, and playback rendering (sphere/capsule parametric; hull/mesh/
-//     height-field as triangle meshes), plus the divergence readout.
+//     height-field and compound-child hull/mesh as triangle meshes), plus the
+//     divergence readout.
 //   - Shipped: the OUTLINE scene tree (bodies grouped by creation ordinal with their
 //     shapes) and the SELECTION INSPECTOR (the selected body's live transform /
 //     velocity / mass / awake-enabled-bullet state at the current frame, updating as
@@ -21,8 +22,8 @@
 //     entire recording once to index every spatial query — scoped out as too heavy for
 //     the browser demo) and the KEYFRAME-POLICY popup (it only tunes the keyframe
 //     ring's budget and interval; seeks already restore through the ring under the
-//     default policy). Compound-shape bodies are not individually
-//     tessellated, so they render nothing (but still list + inspect).
+//     default policy). Compound-shape bodies render one mesh per compound child
+//     and still list + inspect at body granularity.
 //
 // Loading a LOCAL .b3rec via the file picker is ordinary in-page behavior; nothing
 // is uploaded. The bundled sample was recorded from this port itself (see

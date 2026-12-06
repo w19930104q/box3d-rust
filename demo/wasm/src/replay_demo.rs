@@ -21,9 +21,9 @@
 //!   `****DIVERGED****` readout.
 //!
 //! # Disclosed partials (the C viewer's heavier UI surfaces)
-//! - Compound shapes are not individually tessellated here (their children carry
-//!   local transforms and per-child geometry); a recorded compound body is skipped
-//!   in both the geometry and style streams. Every other shape type renders.
+//! - Compound shapes are expanded into their child sphere, capsule, hull, and mesh
+//!   records. Child-local transforms are baked into body-local geometry, and every
+//!   child inherits the parent physics shape's engine-resolved debug color.
 //! - **Shipped:** the Outline scene tree ([`replay_outline`]) and the per-selection
 //!   Inspector ([`replay_body_detail`]) — bodies grouped by creation ordinal with
 //!   their shapes, selectable from the tree or the 3D view, showing the selected
@@ -50,12 +50,13 @@ use box3d_rust::body::{
     body_get_linear_velocity, body_get_mass, body_get_name, body_get_shape_count, body_get_type,
     body_is_awake, body_is_bullet, body_is_enabled, body_is_valid, get_body_transform,
 };
+use box3d_rust::compound::{get_compound_child, ChildGeometry, CompoundData};
 use box3d_rust::core::NULL_INDEX;
 use box3d_rust::height_field::{
     get_height_field_triangle, get_height_field_triangle_count, HeightFieldData,
 };
 use box3d_rust::math_functions::Vec3;
-use box3d_rust::math_functions::{get_axis_angle, length};
+use box3d_rust::math_functions::{get_axis_angle, length, transform_point, Transform};
 use box3d_rust::mesh::{get_mesh_triangles, get_mesh_vertices, MeshData};
 use box3d_rust::recording::RecPlayer;
 use box3d_rust::shape::ShapeGeometry;
@@ -213,12 +214,14 @@ pub fn replay_restart() {
 /// - `kind 1` (sphere): `cx, cy, cz, radius` (body-local center)
 /// - `kind 2` (capsule): `c1x,c1y,c1z, c2x,c2y,c2z, radius` (body-local centers)
 /// - `kind 0` (triangles): `floatCount`, then `floatCount` body-local triangle
-///   vertex floats (a multiple of 9). Hull, mesh, and height-field shapes.
+///   vertex floats (a multiple of 9). Hull, mesh, height-field, and compound
+///   child hull/mesh shapes.
 ///
 /// Shapes are emitted in body-creation-ordinal order, head shape first, so the
-/// stream is parallel to [`replay_shape_styles`]. The JS side rebuilds its meshes
-/// whenever the body count changes (create/destroy); within a fixed topology the
-/// stream is stable and only the transforms/styles update per frame.
+/// stream is parallel to [`replay_shape_styles`]. A compound emits one record per
+/// child, with its local transform baked into body-local geometry. The JS side
+/// rebuilds its meshes whenever the body count changes (create/destroy); within a
+/// fixed topology the stream is stable and only transforms/styles update per frame.
 #[wasm_bindgen]
 pub fn replay_scene_geometry() -> Vec<f32> {
     let mut out = Vec::new();
@@ -261,8 +264,9 @@ pub fn replay_scene_geometry() -> Vec<f32> {
                     ShapeGeometry::HeightField(hf) => {
                         push_tri_record(&mut out, ord, height_field_triangles(hf))
                     }
-                    // Disclosed partial: compound children are not tessellated here.
-                    ShapeGeometry::Compound(_) => {}
+                    ShapeGeometry::Compound(compound) => {
+                        push_compound_geometry(&mut out, ord, compound)
+                    }
                 }
                 sid = world.shapes[sid as usize].next_shape_id;
             }
@@ -301,8 +305,9 @@ pub fn replay_body_transforms() -> Vec<f32> {
     out
 }
 
-/// Engine-resolved packed style word per shape, parallel to
-/// [`replay_scene_geometry`]. Same bit layout as [`crate::draw_data`] /
+/// Engine-resolved packed style word per rendered geometry record, parallel to
+/// [`replay_scene_geometry`]. Compound children repeat their parent physics
+/// shape's style. Same bit layout as [`crate::draw_data`] /
 /// `applyShapeStyle`: `0xRRGGBB` in bits 0..24, material preset in 24..27, body
 /// type in 27..29. Produced by running the real `world_draw` color pass over the
 /// replayed world, so sleep/wake/sensor recoloring matches the live samples.
@@ -326,15 +331,19 @@ pub fn replay_shape_styles() -> Vec<u32> {
                 let mut sid = world.bodies[body_index].head_shape_id;
                 while sid != NULL_INDEX {
                     let next = world.shapes[sid as usize].next_shape_id;
-                    // Skip compound shapes so the style stream stays parallel to the
-                    // geometry stream (which also skips them).
-                    if !matches!(
-                        world.shapes[sid as usize].geometry,
-                        ShapeGeometry::Compound(_)
-                    ) {
-                        let engine = colors.get(&((sid + 1) as u64)).copied().unwrap_or(0);
-                        // Replay never uses the transparent-dynamic view toggle.
-                        out.push(crate::draw_data::pack_style(engine, body_type, false));
+                    let shape = &world.shapes[sid as usize];
+                    let style_count = match &shape.geometry {
+                        // The geometry stream expands a compound into one mesh per child.
+                        // Engine colors are emitted per parent physics shape, so every child
+                        // inherits the same debug color, matching the C debug adapter.
+                        ShapeGeometry::Compound(compound) => compound_child_count(compound),
+                        _ => 1,
+                    };
+                    let engine = colors.get(&((sid + 1) as u64)).copied().unwrap_or(0);
+                    // Replay never uses the transparent-dynamic view toggle.
+                    let style = crate::draw_data::pack_style(engine, body_type, false);
+                    for _ in 0..style_count {
+                        out.push(style);
                     }
                     sid = next;
                 }
@@ -505,6 +514,73 @@ fn push_tri_record(out: &mut Vec<f32>, ord: i32, tris: Vec<f32>) {
     out.extend_from_slice(&tris);
 }
 
+/// Number of child shapes in a baked compound. The child accessor orders them
+/// capsules, hulls, meshes, then spheres.
+fn compound_child_count(compound: &CompoundData) -> i32 {
+    compound.capsule_count + compound.hull_count + compound.mesh_count + compound.sphere_count
+}
+
+/// Expand a baked compound into the same geometry records used for ordinary rigid
+/// body shapes. Each child's local transform is baked into body-local geometry,
+/// letting the existing TypeScript renderer keep applying only the body transform.
+fn push_compound_geometry(out: &mut Vec<f32>, ord: i32, compound: &CompoundData) {
+    for child_index in 0..compound_child_count(compound) {
+        let child = get_compound_child(compound, child_index);
+        let local = child.transform;
+        match child.geometry {
+            ChildGeometry::Sphere(sphere) => {
+                let center = transform_point(local, sphere.center);
+                out.push(ord as f32);
+                out.push(RKIND_SPHERE);
+                out.push(center.x);
+                out.push(center.y);
+                out.push(center.z);
+                out.push(sphere.radius);
+            }
+            ChildGeometry::Capsule(capsule) => {
+                let center1 = transform_point(local, capsule.center1);
+                let center2 = transform_point(local, capsule.center2);
+                out.push(ord as f32);
+                out.push(RKIND_CAPSULE);
+                out.push(center1.x);
+                out.push(center1.y);
+                out.push(center1.z);
+                out.push(center2.x);
+                out.push(center2.y);
+                out.push(center2.z);
+                out.push(capsule.radius);
+            }
+            ChildGeometry::Hull(hull) => {
+                let mut tris = hull_triangles(hull);
+                transform_triangles(&mut tris, local);
+                push_tri_record(out, ord, tris);
+            }
+            ChildGeometry::Mesh(mesh) => {
+                let mut tris = mesh_triangles(mesh.data, mesh.scale);
+                transform_triangles(&mut tris, local);
+                push_tri_record(out, ord, tris);
+            }
+        }
+    }
+}
+
+/// Apply a child-local rigid transform to a flat body-local triangle list.
+fn transform_triangles(tris: &mut [f32], transform: Transform) {
+    for vertex_start in (0..tris.len()).step_by(3) {
+        let p = transform_point(
+            transform,
+            Vec3 {
+                x: tris[vertex_start],
+                y: tris[vertex_start + 1],
+                z: tris[vertex_start + 2],
+            },
+        );
+        tris[vertex_start] = p.x;
+        tris[vertex_start + 1] = p.y;
+        tris[vertex_start + 2] = p.z;
+    }
+}
+
 /// Flat, non-indexed body-local triangle-vertex list for a mesh shape, each vertex
 /// scaled by the shape's per-instance `scale` (mirrors [`crate::vis`] mesh edges,
 /// but filled triangles rather than edges).
@@ -537,3 +613,7 @@ fn height_field_triangles(hf: &HeightFieldData) -> Vec<f32> {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "replay_demo_tests.rs"]
+mod tests;
