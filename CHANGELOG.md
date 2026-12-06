@@ -245,6 +245,10 @@ reference pin advances from `efca0c1`. Ported so far:
   1e-5 to 10 so that default (and the samples' 0.1 / 0.01) can be shown and set.
 - The registry's C-source links point at the `38f2ae1` pin, and its header
   discloses the 23 upstream samples it does not list yet.
+- The Replay viewer rebuilds its cached Three.js geometry when the current
+  frame's geometry stream changes, including a same-count shape replacement.
+  Playback and scrubbing in both directions now show the active contour while
+  preserving the timeline controls and body-ordinal selection behavior.
 
 ## 0.5.0
 

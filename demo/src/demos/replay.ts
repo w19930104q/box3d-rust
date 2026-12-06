@@ -34,17 +34,19 @@ import { createButton } from "../controls.ts";
 import { createCanvasOverlay } from "../controls.ts";
 import { demoPage, ORBIT_HINT, runLoop } from "./common.ts";
 import { applyShapeStyle, DemoScene, makeShapeMaterial, setView } from "../three-scene.ts";
+import {
+  REPLAY_GEOMETRY_KIND_CAPSULE,
+  REPLAY_GEOMETRY_KIND_SPHERE,
+  REPLAY_GEOMETRY_KIND_TRIANGLES,
+  ReplayGeometryCache,
+  type ReplayGeometryShape,
+} from "../replay-geometry.ts";
 
 // Single-scene page, not registry-backed (Replay is registered via g_replayIndex
 // in the C app). Exported for symmetry with the multi-scene pages.
 export const SCENES: readonly string[] = [];
 
 const SAMPLE_URL = "/public/recordings/sample.b3rec";
-
-// Geometry-stream shape kinds — must match replay_demo.rs.
-const RKIND_TRI = 0;
-const RKIND_SPHERE = 1;
-const RKIND_CAPSULE = 2;
 
 const SPEEDS = [
   { label: "0.25x", value: 0.25 },
@@ -53,15 +55,6 @@ const SPEEDS = [
   { label: "2x", value: 2 },
   { label: "4x", value: 4 },
 ];
-
-type ParsedShape = {
-  ordinal: number;
-  kind: number;
-  // Sphere: local center + radius. Capsule: two local centers + radius.
-  center: [number, number, number];
-  center2: [number, number, number];
-  radius: number;
-};
 
 export function init(container: HTMLElement) {
   const wasm = getWasm();
@@ -94,8 +87,9 @@ export function init(container: HTMLElement) {
 
   // --- Render resources ---
   const sphereGeo = new THREE.SphereGeometry(1, 20, 14);
-  let parsed: ParsedShape[] = [];
+  let parsed: readonly ReplayGeometryShape[] = [];
   let meshes: THREE.Mesh[] = [];
+  const geometryCache = new ReplayGeometryCache(() => wasm.replay_scene_geometry());
 
   // --- Selection (C ReplayViewer m_selBodyOrdinal). Stored as a creation ordinal so
   // it survives the backward-seek world rebuild, exactly like the C viewer. ---
@@ -128,75 +122,55 @@ export function init(container: HTMLElement) {
     parsed = [];
   }
 
-  function parseGeometry(buf: Float32Array): ParsedShape[] {
-    const shapes: ParsedShape[] = [];
-    let i = 0;
-    while (i + 1 < buf.length) {
-      const ordinal = buf[i++]!;
-      const kind = buf[i++]!;
-      if (kind === RKIND_SPHERE) {
-        const cx = buf[i++]!, cy = buf[i++]!, cz = buf[i++]!, r = buf[i++]!;
-        shapes.push({ ordinal, kind, center: [cx, cy, cz], center2: [0, 0, 0], radius: r });
-      } else if (kind === RKIND_CAPSULE) {
-        const c1x = buf[i++]!, c1y = buf[i++]!, c1z = buf[i++]!;
-        const c2x = buf[i++]!, c2y = buf[i++]!, c2z = buf[i++]!;
-        const r = buf[i++]!;
-        shapes.push({
-          ordinal,
-          kind,
-          center: [c1x, c1y, c1z],
-          center2: [c2x, c2y, c2z],
-          radius: r,
-        });
-      } else {
-        // Triangle list: floatCount then that many body-local triangle floats.
-        const n = buf[i++]!;
-        const tris = buf.slice(i, i + n);
-        i += n;
-        const g = new THREE.BufferGeometry();
-        g.setAttribute("position", new THREE.BufferAttribute(tris, 3));
-        g.computeVertexNormals();
-        // Stash the built geometry on a synthetic shape entry via a closure below;
-        // to keep ParsedShape uniform we build the mesh here and remember it.
-        triGeos.push(g);
-        shapes.push({ ordinal, kind, center: [0, 0, 0], center2: [0, 0, 0], radius: 0 });
-      }
+  function createShapeMesh(s: ReplayGeometryShape): THREE.Mesh {
+    const mat = makeShapeMaterial();
+    let mesh: THREE.Mesh;
+    if (s.kind === REPLAY_GEOMETRY_KIND_SPHERE) {
+      mesh = new THREE.Mesh(sphereGeo, mat);
+    } else if (s.kind === REPLAY_GEOMETRY_KIND_CAPSULE) {
+      _a.set(...s.center);
+      _b.set(...s.center2);
+      const len = Math.max(1e-4, _a.distanceTo(_b));
+      mesh = new THREE.Mesh(new THREE.CapsuleGeometry(s.radius, len, 6, 12), mat);
+    } else {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.BufferAttribute(s.triangles!, 3));
+      geometry.computeVertexNormals();
+      mesh = new THREE.Mesh(geometry, mat);
     }
-    return shapes;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    demo.content.add(mesh);
+    return mesh;
   }
 
-  // Triangle BufferGeometries built during parse, consumed in the same order by
-  // buildScene (only the RKIND_TRI shapes push here).
-  let triGeos: THREE.BufferGeometry[] = [];
-
-  function buildScene() {
+  function rebuildScene(shapes: readonly ReplayGeometryShape[]) {
     disposeScene();
-    triGeos = [];
-    const geo = wasm.replay_scene_geometry();
-    parsed = parseGeometry(geo);
-    let triCursor = 0;
-    meshes = parsed.map((s) => {
-      const mat = makeShapeMaterial();
-      let mesh: THREE.Mesh;
-      if (s.kind === RKIND_SPHERE) {
-        mesh = new THREE.Mesh(sphereGeo, mat);
-      } else if (s.kind === RKIND_CAPSULE) {
-        _a.set(...s.center);
-        _b.set(...s.center2);
-        const len = Math.max(1e-4, _a.distanceTo(_b));
-        mesh = new THREE.Mesh(new THREE.CapsuleGeometry(s.radius, len, 6, 12), mat);
-      } else {
-        mesh = new THREE.Mesh(triGeos[triCursor++]!, mat);
-      }
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      demo.content.add(mesh);
-      return mesh;
-    });
+    parsed = shapes;
+    meshes = shapes.map(createShapeMesh);
     // Fresh materials start with black emissive; rebuild the outline for the new
     // topology and re-apply the current selection highlight.
     buildOutline();
     applyHighlight();
+  }
+
+  function rebuildSceneFromCurrentGeometry() {
+    geometryCache.reset();
+    rebuildScene(geometryCache.sync().shapes);
+  }
+
+  // Synchronize the cached Three.js mesh set with the frame's real geometry.
+  // Shape replacement changes the fingerprint even when the shape/style counts
+  // stay equal; seeking backward restores the old fingerprint and rebuilds it.
+  function synchronizeSceneGeometry() {
+    const update = geometryCache.sync();
+    if (update.changed) {
+      rebuildScene(update.shapes);
+      return;
+    }
+    if (meshes.length !== update.shapes.length) {
+      rebuildSceneFromCurrentGeometry();
+    }
   }
 
   // Emissive tint on every mesh belonging to the selected body (C's outline
@@ -316,13 +290,15 @@ export function init(container: HTMLElement) {
 
   function renderFrame() {
     if (!wasm.replay_loaded()) return;
-    // Rebuild the mesh set whenever the recorded shape count changes (a body was
-    // created or destroyed mid-recording). The style stream is one word per live
-    // shape, so a length mismatch is the signal that the cached geometry is stale;
-    // rebuilding keeps geometry, transforms, and styles index-aligned.
+    // The style stream is one word per live rendered shape. A length mismatch
+    // covers body/shape creation and destruction; the geometry fingerprint below
+    // covers replacements that preserve the number of shapes (the reported bug).
     let styles = wasm.replay_shape_styles();
     if (styles.length !== meshes.length) {
-      buildScene();
+      rebuildSceneFromCurrentGeometry();
+      styles = wasm.replay_shape_styles();
+    } else {
+      synchronizeSceneGeometry();
       styles = wasm.replay_shape_styles();
     }
     const xf = wasm.replay_body_transforms();
@@ -337,12 +313,12 @@ export function init(container: HTMLElement) {
       m.visible = true;
       const px = xf[o + 1]!, py = xf[o + 2]!, pz = xf[o + 3]!;
       _q.set(xf[o + 4]!, xf[o + 5]!, xf[o + 6]!, xf[o + 7]!);
-      if (s.kind === RKIND_SPHERE) {
+      if (s.kind === REPLAY_GEOMETRY_KIND_SPHERE) {
         _a.set(...s.center).applyQuaternion(_q).add(_p.set(px, py, pz));
         m.position.copy(_a);
         m.quaternion.copy(_q);
         m.scale.setScalar(s.radius);
-      } else if (s.kind === RKIND_CAPSULE) {
+      } else if (s.kind === REPLAY_GEOMETRY_KIND_CAPSULE) {
         _p.set(px, py, pz);
         _a.set(...s.center).applyQuaternion(_q).add(_p);
         _b.set(...s.center2).applyQuaternion(_q).add(_p);
@@ -385,7 +361,8 @@ export function init(container: HTMLElement) {
     if (ok) {
       wasm.replay_seek(0);
       selectedOrd = null; // a fresh recording clears any prior selection
-      buildScene();
+      geometryCache.reset();
+      rebuildScene(geometryCache.sync().shapes);
       frameCamera();
       playing = false;
       accumulator = 0;
@@ -637,6 +614,7 @@ export function init(container: HTMLElement) {
     canvas.removeEventListener("pointerdown", onCanvasPointerDown);
     canvas.removeEventListener("pointerup", onCanvasPointerUp);
     disposeScene();
+    geometryCache.reset();
     wasm.replay_unload();
     sphereGeo.dispose();
     demo.dispose();
