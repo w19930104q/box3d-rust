@@ -245,6 +245,13 @@ reference pin advances from `efca0c1`. Ported so far:
   1e-5 to 10 so that default (and the samples' 0.1 / 0.01) can be shown and set.
 - The registry's C-source links point at the `38f2ae1` pin, and its header
   discloses the 23 upstream samples it does not list yet.
+- The Replay viewer gains whole-recording spatial-query search: the Rust
+  `recording::QueryIndex` scans framed query ops once and exposes
+  `replay_query_search`, `replay_query_frame`, and `replay_query_markers`.
+  The panel searches tags, query kinds, frames, counts, and probe coordinates,
+  lists the queries at the scrubbed frame, marks query frames on the timeline,
+  and jumps to a result through the existing keyframe-aware seek path. Indexing
+  never replays the simulation.
 
 ## 0.5.0
 

@@ -27,6 +27,7 @@ mod obj_loader;
 mod query_demo;
 mod ragdoll_demo;
 mod replay_demo;
+mod replay_query_index;
 mod rng;
 mod robustness_demo;
 mod sensor_demo;

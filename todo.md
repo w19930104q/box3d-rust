@@ -27,7 +27,7 @@ documented in `demo/src/registry.ts` — only these:
 4. Mesh / Height Field — scaled for browser render
 5. Mesh / Creation Benchmark — performance.now vs b3GetTicks
 6. Tree / Benchmark — fetch/performance.now/portable save format
-7. Replay / Viewer — query search index + keyframe-policy skipped
+7. Replay / Viewer — keyframe-policy popup skipped (whole-recording query search and frame jump shipped)
 
 About content lives on the home page. Separate `#/math` and `#/roadmap`
 About routes are deliberately not added (and not removed if ever present):

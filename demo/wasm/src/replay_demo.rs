@@ -31,14 +31,18 @@
 //!   the current frame (C `DrawOutlineTree` / `DrawBodyDetail`). Selection is at body
 //!   granularity: a shape row selects its owning body (C's finer shape-only detail
 //!   pane is folded into the body detail, disclosed).
-//! - **Disclosed-skipped:** the whole-recording query **search index** (C
-//!   `BuildQueryIndex` replays the entire recording once to index every recorded
-//!   spatial query — a heavy scan our player *could* drive via `get_frame_query*`,
-//!   scoped out as too large for the browser demo) and the **keyframe-policy popup**.
-//!   The popup only tunes `b3RecPlayer_SetKeyframePolicy` (the keyframe ring's
-//!   byte budget and minimum interval) and pre-generates the ring behind a progress
-//!   bar; [`replay_seek`] already seeks through the ring under the default policy
-//!   (512 MiB, every 16 frames), so only the tuning UI is skipped.
+//! - **Shipped:** the whole-recording query search index and frame jump
+//!   ([`crate::replay_query_index::replay_query_search`],
+//!   [`crate::replay_query_index::replay_query_frame`], and
+//!   [`crate::replay_query_index::replay_query_markers`]). The index is built by
+//!   `box3d_rust::recording::QueryIndex` with one linear scan of framed query ops;
+//!   it does not call `step_frame` or replay the world. A result click calls the
+//!   ordinary [`replay_seek`] keyframe path.
+//! - **Disclosed-skipped:** the **keyframe-policy popup**. It only tunes
+//!   `b3RecPlayer_SetKeyframePolicy` (the keyframe ring's byte budget and minimum
+//!   interval) and pre-generates the ring behind a progress bar; [`replay_seek`]
+//!   already seeks through the ring under the default policy (512 MiB, every 16
+//!   frames), so only the tuning UI is skipped.
 //!
 //! SPDX-FileCopyrightText: 2026 Erin Catto
 //! SPDX-License-Identifier: MIT
@@ -78,7 +82,7 @@ thread_local! {
     static PLAYER: RefCell<Option<Box<RecPlayer>>> = const { RefCell::new(None) };
 }
 
-fn with_player<R>(f: impl FnOnce(&mut RecPlayer) -> R) -> Option<R> {
+pub(crate) fn with_player<R>(f: impl FnOnce(&mut RecPlayer) -> R) -> Option<R> {
     PLAYER.with(|cell| cell.borrow_mut().as_mut().map(|p| f(p)))
 }
 
@@ -370,7 +374,7 @@ fn shape_type_name(g: &ShapeGeometry) -> &'static str {
 }
 
 /// Minimal JSON string escape (recording names are plain, but stay safe).
-fn json_escape(s: &str) -> String {
+pub(crate) fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     for c in s.chars() {
         match c {

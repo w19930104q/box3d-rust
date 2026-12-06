@@ -527,6 +527,14 @@ export interface Box3dWasm {
   replay_outline(): string;
   /** JSON inspector for body `ord` at the current frame: `{present,id,name,type,pos,spinDeg,vel,omega,speed,spinRate,mass,awake,enabled,bullet,gravityScale,shapeCount,jointCount}` or `{present:false}`. */
   replay_body_detail(ord: number): string;
+  /** Whole-recording query search response: `{total,returned,limit,entries:ReplayQueryEntry[]}`.
+   *  `kind` is the Rust `RecQueryKind` repr (-1 = all). The index is a static
+   *  op-stream scan and does not replay the recording. */
+  replay_query_search(query: string, kind: number, limit: number): string;
+  /** JSON array of all indexed query entries produced at `frame`, in op order. */
+  replay_query_frame(frame: number): string;
+  /** JSON timeline markers: `[{frame,count}]` for frames containing queries. */
+  replay_query_markers(): string;
 
   bench_reset_large_pyramid(): number;
   bench_reset_wide_pyramid(): number;

@@ -476,10 +476,10 @@ export const SAMPLES: SampleEntry[] = [
   // its own single-entry category. Partial: transport + scrubber + faithful
   // playback ship, plus the outline scene tree + selection inspector (click a body in
   // the outline or the 3D view to highlight it and read its live transform / velocity /
-  // state; C DrawOutlineTree + DrawBodyDetail). Still disclosed-skipped: the
-  // whole-recording query search index (too heavy for the browser) and the
-  // keyframe-policy popup (only tunes the keyframe ring, which seeks already use under
-  // the default policy). See demos/replay.ts.
+  // state; C DrawOutlineTree + DrawBodyDetail), and whole-recording query search with
+  // timeline markers and frame jump via a static op-stream index. Still
+  // disclosed-skipped: the keyframe-policy popup (only tunes the keyframe ring, which
+  // seeks already use under the default policy). See demos/replay.ts.
   ...cat("Replay", "sample_replay.cpp", [
     ["Viewer", "partial", "replay"],
   ]),

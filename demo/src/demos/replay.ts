@@ -17,9 +17,12 @@
 //     you scrub or play). Click a body in the outline or in the 3D view to select and
 //     highlight it (emissive tint). Selection survives backward seeks (stored as an
 //     ordinal), matching C.
-//   - Not ported (disclosed): the whole-recording query SEARCH INDEX (C replays the
-//     entire recording once to index every spatial query — scoped out as too heavy for
-//     the browser demo) and the KEYFRAME-POLICY popup (it only tunes the keyframe
+//   - Shipped: whole-recording query SEARCH + frame jump. The Rust `QueryIndex`
+//     scans framed query ops once (no simulation replay), the panel searches tags /
+//     kinds / frames / coordinates, lists queries at the current frame, and marks
+//     query frames on the timeline. A result click uses the same keyframe-aware
+//     `replay_seek` path as the scrubber.
+//   - Not ported (disclosed): the KEYFRAME-POLICY popup (it only tunes the keyframe
 //     ring's budget and interval; seeks already restore through the ring under the
 //     default policy). Compound-shape bodies are not individually
 //     tessellated, so they render nothing (but still list + inspect).
@@ -34,12 +37,14 @@ import { createButton } from "../controls.ts";
 import { createCanvasOverlay } from "../controls.ts";
 import { demoPage, ORBIT_HINT, runLoop } from "./common.ts";
 import { applyShapeStyle, DemoScene, makeShapeMaterial, setView } from "../three-scene.ts";
+import { createReplayQueryPanel, type ReplayQueryEntry } from "../replay-query-panel.ts";
 
 // Single-scene page, not registry-backed (Replay is registered via g_replayIndex
 // in the C app). Exported for symmetry with the multi-scene pages.
 export const SCENES: readonly string[] = [];
 
 const SAMPLE_URL = "/public/recordings/sample.b3rec";
+const QUERY_SAMPLE_URL = "/public/recordings/query-sample.b3rec";
 
 // Geometry-stream shape kinds — must match replay_demo.rs.
 const RKIND_TRI = 0;
@@ -70,7 +75,7 @@ export function init(container: HTMLElement) {
     container,
     "Replay",
     "Recording viewer for <code>.b3rec</code> files (port of <code>sample_replay.cpp</code>): " +
-      "transport, scrubber, and faithful playback of a recording captured by the port itself.",
+      "transport, scrubber, whole-recording query search/jump, and faithful playback of a recording captured by the port itself.",
     `${ORBIT_HINT} · load a .b3rec to replay`,
     wasm.version(),
     {
@@ -78,7 +83,7 @@ export function init(container: HTMLElement) {
       samplesShell: true,
       info:
         "Recording viewer for <code>.b3rec</code> files (port of <code>sample_replay.cpp</code>): " +
-        "transport, scrubber, and faithful playback of a recording captured by the port itself.",
+        "transport, scrubber, query search across the whole recording, and faithful playback of a recording captured by the port itself.",
     },
   );
 
@@ -360,6 +365,7 @@ export function init(container: HTMLElement) {
     // recolored material's flags) and refresh the inspector for this frame.
     applyHighlight();
     updateInspector();
+    queryPanel.setFrame(wasm.replay_frame());
   }
 
   function frameCamera() {
@@ -380,6 +386,25 @@ export function init(container: HTMLElement) {
     syncScrubber();
   }
 
+  // All timeline/result jumps go through the existing player seek. The seek
+  // restores the nearest keyframe and replays only the short gap, so search
+  // never triggers a full-recording replay.
+  function seekToFrame(frame: number) {
+    const total = wasm.replay_frame_count();
+    const target = Math.max(0, Math.min(Math.trunc(frame), total));
+    wasm.replay_seek(target);
+    playing = false;
+    accumulator = 0;
+    scrubber.value = String(target);
+    updateButtons();
+    needsSync = true;
+    syncScrubber();
+  }
+
+  function jumpToQuery(entry: ReplayQueryEntry) {
+    seekToFrame(entry.frame);
+  }
+
   async function loadBytes(bytes: Uint8Array, name: string) {
     const ok = wasm.replay_load(bytes);
     if (ok) {
@@ -398,6 +423,7 @@ export function init(container: HTMLElement) {
     scrubber.max = String(Math.max(1, wasm.replay_frame_count()));
     updateButtons();
     markDirty();
+    queryPanel.reload();
   }
 
   // --- Transport controls UI ---
@@ -414,7 +440,26 @@ export function init(container: HTMLElement) {
     const buf = await f.arrayBuffer();
     await loadBytes(new Uint8Array(buf), f.name);
   });
-  fileGroup.append(fileLabel, fileInput);
+
+  const querySampleBtn = createButton("Load query sample", async () => {
+    querySampleBtn.disabled = true;
+    status = "loading query sample...";
+    needsSync = true;
+    try {
+      const response = await fetch(QUERY_SAMPLE_URL);
+      if (!response.ok) throw new Error(`${response.status}`);
+      const buffer = await response.arrayBuffer();
+      await loadBytes(new Uint8Array(buffer), "query-sample.b3rec");
+    } catch (e) {
+      status = `failed to load query sample (${e})`;
+      needsSync = true;
+    } finally {
+      querySampleBtn.disabled = false;
+    }
+  });
+  querySampleBtn.classList.add("control-btn-block");
+  querySampleBtn.title = "Load a 120-frame recording with 840 tagged spatial queries";
+  fileGroup.append(fileLabel, fileInput, querySampleBtn);
 
   const transportRow = document.createElement("div");
   transportRow.className = "control-row";
@@ -468,13 +513,21 @@ export function init(container: HTMLElement) {
   scrubber.step = "1";
   scrubber.value = "0";
   scrubber.addEventListener("input", () => {
-    wasm.replay_seek(parseInt(scrubber.value, 10));
-    playing = false;
-    accumulator = 0;
-    updateButtons();
-    needsSync = true;
+    seekToFrame(parseInt(scrubber.value, 10));
   });
-  scrubGroup.append(scrubLabel, scrubber);
+
+  const timelineWrap = document.createElement("div");
+  timelineWrap.className = "replay-timeline";
+  const queryMarkerLayer = document.createElement("div");
+  queryMarkerLayer.className = "replay-query-markers";
+  timelineWrap.append(scrubber, queryMarkerLayer);
+  scrubGroup.append(scrubLabel, timelineWrap);
+
+  const queryPanel = createReplayQueryPanel(wasm, {
+    markerLayer: queryMarkerLayer,
+    onJumpEntry: jumpToQuery,
+    onSeekFrame: seekToFrame,
+  });
 
   // Speed + loop.
   const optRow = document.createElement("div");
@@ -527,7 +580,15 @@ export function init(container: HTMLElement) {
   inspectorBody.style.lineHeight = "1.5";
   inspGroup.append(inspLabel, inspectorBody);
 
-  controls.append(fileGroup, transportRow, scrubGroup, optRow, outlineGroup, inspGroup);
+  controls.append(
+    fileGroup,
+    transportRow,
+    scrubGroup,
+    queryPanel.root,
+    optRow,
+    outlineGroup,
+    inspGroup,
+  );
 
   // 3D-view picking: a genuine (non-drag) left click ray-tests the rendered meshes and
   // selects the hit body's ordinal, or clears the selection on a miss (C MouseDown).

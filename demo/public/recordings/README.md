@@ -39,3 +39,25 @@ You can also load any `.b3rec` you record yourself: use the **Record** buttons o
 any dynamics demo (e.g. Stacking) to capture and download a recording, then load it
 into the Replay viewer with the **Choose File** picker. Loading a local file via
 the picker is ordinary in-page behavior — nothing is uploaded anywhere.
+
+## query-sample.b3rec
+
+`query-sample.b3rec` is a query-search showcase for the Replay viewer's
+whole-recording index and frame jump. It contains 120 frames at 60 Hz with
+4 sub-steps and 840 spatial queries: all seven query kinds are issued once per
+frame and carry the `query-demo` tag. The Replay page's **Load query sample**
+button fetches it; the Query Search panel can find the tag, filter by kind,
+search coordinates/frame numbers, inspect the queries at the current frame, and
+click a result or timeline marker to seek to the producing frame.
+
+Regenerate it from the repository root with:
+
+```sh
+cargo run --example make_query_sample
+```
+
+The generator builds the scene with the native port and rewrites the header's
+pointer-width byte to 4 for the wasm32 browser player. The Rust test
+`bundled_query_sample_indexes_and_replays` reads the tracked file, rewrites the
+byte to the host width for the native player, and asserts the query index counts
+and clean replay.

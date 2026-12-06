@@ -13,6 +13,7 @@ mod keyframes;
 pub mod ops;
 pub mod player;
 pub(crate) mod query_capture;
+pub mod query_index;
 pub mod query_replay;
 mod registry;
 pub(crate) mod registry_load;
@@ -26,6 +27,9 @@ pub use capture::rec as record_op;
 pub use hash::{fnv_mix_position, hash_world_state, SNAP_FNV_INIT, SNAP_FNV_PRIME};
 pub use ops::RecOp;
 pub use player::{validate_replay, RecPlayer};
+pub use query_index::{
+    FrameQueryMarker, QueryIndex, QueryIndexEntry, QueryKindFilter, QuerySearchResult,
+};
 pub use registry::{GeometryEntry, GeometryKind, GeometryRegistry, RegistrySlot};
 pub use session::{
     start_recording, stop_recording, with_recording, world_public_id, RecHeader, RecTag, Recording,

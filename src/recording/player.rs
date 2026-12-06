@@ -12,6 +12,7 @@ use crate::recording::keyframes::{
     RecKeyframe, KEYFRAME_BUDGET_DEFAULT, KEYFRAME_INTERVAL_DEFAULT,
 };
 use crate::recording::ops::RecOp;
+use crate::recording::query_index::QueryIndex;
 use crate::recording::registry::{GeometryRegistry, RegistrySlot};
 use crate::recording::registry_load::load_slots;
 use crate::recording::session::{RecHeader, RecTag, REC_MAGIC, REC_VERSION_MAJOR};
@@ -48,6 +49,9 @@ pub struct RecPlayer {
     pub(crate) keyframe_registry: GeometryRegistry,
     pub world: World,
     pub frame_queries: Vec<crate::recording::query_replay::FrameQuery>,
+    /// Static whole-recording query search index, built by a linear op scan
+    /// without driving the simulation or replaying frames.
+    pub query_index: QueryIndex,
     /// Reader borrows `data` via raw pointer for self-referential layout.
     pub(crate) reader_cursor: i32,
     pub(crate) reader_ok: bool,
@@ -161,6 +165,7 @@ impl RecPlayer {
             keyframe_registry: GeometryRegistry::new(),
             world,
             frame_queries: Vec::new(),
+            query_index: QueryIndex::default(),
             reader_cursor: header_end,
             reader_ok: true,
             reader_diverged: false,
@@ -172,6 +177,12 @@ impl RecPlayer {
         });
 
         player.scan_file();
+        player.query_index = QueryIndex::scan(
+            &player.data,
+            player.header_end as usize,
+            player.registry_end as usize,
+            &player.reader_tags,
+        );
         // Seed the outliner from the restored world (snapshot bodies bypass the create hook) and
         // save the frame-0 restore copy.
         player.seed_frame0_body_ids();
@@ -586,6 +597,12 @@ impl RecPlayer {
         index: i32,
     ) -> Option<&crate::recording::query_replay::FrameQuery> {
         self.frame_queries.get(index as usize)
+    }
+
+    /// Static index of every query op in the recording. Searching this index
+    /// never advances the player or replays the simulation.
+    pub fn query_index(&self) -> &QueryIndex {
+        &self.query_index
     }
 
     /// Look up a query tag by key. C's tag map replaces on insert, so when a corrupt table holds a
