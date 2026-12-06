@@ -240,8 +240,9 @@ pub struct World {
     /// (b3World::fatAABBs)
     pub fat_aabbs: Vec<Aabb>,
 
-    /// Compound shapes are static only, so only the broad-phase static pass can meet one.
-    /// This lets a world without compounds skip the shape type read in the pair batch.
+    /// Number of live baked compound shapes. The broad-phase uses this to enable compound
+    /// child expansion in every tree-pair pass; worlds without compounds keep the plain
+    /// candidate fast path.
     pub compound_shape_count: i32,
 
     /// Content-keyed shared hull store. (world->hullDatabase)

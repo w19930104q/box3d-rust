@@ -63,8 +63,8 @@ struct PairContext<'a> {
     batch: [CandidatePair; CANDIDATE_BATCH],
     batch_count: usize,
 
-    // Compound shapes are static only, so only the static cross pass can meet one.
-    // Elsewhere this stays false and the batch never reads a shape type.
+    // Baked compounds may live in any body-type tree in the Rust product. Every pair
+    // pass therefore expands a compound candidate into one key per overlapping child.
     check_compounds: bool,
 }
 
@@ -75,7 +75,7 @@ impl<'a> PairContext<'a> {
             pair_keys,
             batch: [CandidatePair::default(); CANDIDATE_BATCH],
             batch_count: 0,
-            check_compounds: false,
+            check_compounds: world.compound_shape_count > 0,
         }
     }
 }
@@ -241,9 +241,15 @@ fn flush_candidate_pairs(context: &mut PairContext<'_>) {
             let compound_b =
                 world.shapes[candidate.shape_id_b as usize].shape_type() == ShapeType::Compound;
 
+            if compound_a && compound_b {
+                // The contact key and narrow-phase path encode one compound child and a
+                // non-compound other shape. Compound-vs-compound remains unsupported, as
+                // in the pinned C architecture; do not feed the one-child expander a
+                // second compound whole-AABB.
+                continue;
+            }
+
             if compound_a {
-                // Compound versus compound is not supported
-                debug_assert!(!compound_b);
                 emit_compound_pairs(context, candidate.shape_id_a, candidate.shape_id_b);
             } else if compound_b {
                 emit_compound_pairs(context, candidate.shape_id_b, candidate.shape_id_a);
@@ -536,7 +542,6 @@ struct CrossContext<'a> {
     world: &'a World,
     seeds: &'a [NodePair],
     static_seed_count: usize,
-    check_compounds: bool,
 }
 
 /// (static b3CrossPairsTask)
@@ -555,10 +560,9 @@ fn cross_pairs_task(
     let mut pair_context = PairContext::new(world, pair_keys);
 
     // Static seeds come first, so the two passes are contiguous sub-ranges. The batch is
-    // drained between them because only the static pass can meet a compound.
+    // drained between the static and kinematic traversal ranges.
     let static_end = end_index.min(cross_context.static_seed_count);
 
-    pair_context.check_compounds = cross_context.check_compounds;
     for i in start_index..static_end {
         let seed = cross_context.seeds[i];
         collide_cross_pairs(
@@ -571,7 +575,6 @@ fn cross_pairs_task(
     }
     flush_candidate_pairs(&mut pair_context);
 
-    pair_context.check_compounds = false;
     for i in start_index.max(cross_context.static_seed_count)..end_index {
         let seed = cross_context.seeds[i];
         collide_cross_pairs(
@@ -661,7 +664,6 @@ pub fn update_broad_phase_pairs(world: &mut World) {
             world: world_ref,
             seeds: &cross_seeds,
             static_seed_count,
-            check_compounds: world_ref.compound_shape_count > 0,
         };
         // The serial parallel-for runs every block on worker 0, whose keys are detached
         // above.

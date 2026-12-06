@@ -20,6 +20,7 @@
 mod cast;
 mod create;
 mod deserialize;
+mod mass;
 mod query;
 mod serialize;
 mod types;
@@ -30,6 +31,7 @@ pub use cast::{
 };
 pub use create::{create_compound, destroy_compound};
 pub use deserialize::validate_compound;
+pub(crate) use mass::compute_compound_mass;
 pub use query::{collide_mover_and_compound, query_compound};
 pub(crate) use types::get_compound_tree_view;
 pub use types::{

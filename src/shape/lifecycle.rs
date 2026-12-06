@@ -224,9 +224,11 @@ fn create_shape(
     let shape_type = geometry.shape_type();
 
     if world.bodies[body_index as usize].type_ != BodyType::Static
-        && (shape_type == ShapeType::Compound || shape_type == ShapeType::Height)
+        && shape_type == ShapeType::Height
     {
-        // Compound and height shapes must be on static bodies.
+        // Height fields remain static-only because their collision surface is a static
+        // terrain representation. Baked compounds have full child query/collision and
+        // mass aggregation support and may be attached to dynamic or kinematic bodies.
         return NULL_SHAPE_ID;
     }
 
@@ -396,20 +398,22 @@ pub fn create_height_field_shape(
     shape_id
 }
 
-/// Baked compound shapes are only allowed on static bodies.
-/// Note: runtime compounds are achieved by adding multiple shapes to a body.
-/// Runtime compounds can be dynamic and/or kinematic.
+/// Create a baked compound shape from pre-baked child geometry.
+///
+/// The pinned C reference restricts this shape to static bodies; this Rust product
+/// extends the same baked-compound representation to dynamic and kinematic bodies. The
+/// compound remains one serializable shape with child indices, so existing static
+/// compound scenes and their bytes/query results are unchanged.
 /// (b3CreateBakedCompoundShape)
 ///
-/// Compounds must be on static non-sensor bodies. Materials are copied from the
-/// compound geometry into the shape (see [`create_shape_internal`]).
+/// Materials are copied from the compound geometry into the shape (see
+/// [`create_shape_internal`]).
 pub fn create_baked_compound_shape(
     world: &mut World,
     body_id: crate::id::BodyId,
     def: &ShapeDef,
     compound: &CompoundData,
 ) -> ShapeId {
-    debug_assert!(!def.is_sensor);
     debug_assert!(compound.version == crate::compound::COMPOUND_VERSION);
 
     if compound.version != crate::compound::COMPOUND_VERSION {

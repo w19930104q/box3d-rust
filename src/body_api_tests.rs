@@ -269,18 +269,35 @@ fn set_type_dynamic_static_round_trip() {
 }
 
 #[test]
-fn set_type_rejects_compound_on_non_static() {
+fn set_type_dynamic_baked_compound_moves_and_collides() {
+    use crate::body::body_get_position;
     use crate::compound::{create_compound, CompoundDef, CompoundHullDef};
     use crate::geometry::default_surface_material;
     use crate::hull::make_box_hull;
     use crate::math_functions::Transform;
-    use crate::shape::create_baked_compound_shape;
-    use crate::solver_set::STATIC_SET;
+    use crate::shape::{create_baked_compound_shape, create_hull_shape};
+    use crate::solver_set::AWAKE_SET;
 
     let mut world = World::new(&default_world_def());
-    let box_a = make_box_hull(0.5, 0.5, 0.5);
+
+    // A static floor whose top surface is at y = 0.
+    let floor_hull = make_box_hull(10.0, 1.0, 10.0);
+    let mut floor_def = default_body_def();
+    floor_def.type_ = BodyType::Static;
+    floor_def.position = Pos {
+        x: 0.0,
+        y: -1.0,
+        z: 0.0,
+    };
+    let floor_id = create_body(&mut world, &floor_def);
+    let mut floor_shape_def = default_shape_def();
+    floor_shape_def.density = 1.0;
+    create_hull_shape(&mut world, floor_id, &floor_shape_def, &floor_hull.base);
+
+    // The baked compound is a one-metre cube with its local origin at its centre.
+    let compound_hull = make_box_hull(0.5, 0.5, 0.5);
     let hulls = [CompoundHullDef {
-        hull: &box_a.base,
+        hull: &compound_hull.base,
         transform: Transform {
             p: VEC3_ZERO,
             q: QUAT_IDENTITY,
@@ -293,17 +310,78 @@ fn set_type_rejects_compound_on_non_static() {
     })
     .expect("compound");
 
-    let mut def = default_body_def();
-    def.type_ = BodyType::Static;
-    let body_id = create_body(&mut world, &def);
-    create_baked_compound_shape(&mut world, body_id, &default_shape_def(), &compound);
+    let mut item_def = default_body_def();
+    item_def.type_ = BodyType::Static;
+    item_def.position = Pos {
+        x: 0.0,
+        y: 3.0,
+        z: 0.0,
+    };
+    item_def.enable_sleep = false;
+    let item_id = create_body(&mut world, &item_def);
 
-    body_set_type(&mut world, body_id, BodyType::Dynamic);
+    let mut item_shape_def = default_shape_def();
+    item_shape_def.density = 1.0;
+    let compound_shape_id =
+        create_baked_compound_shape(&mut world, item_id, &item_shape_def, &compound);
+    assert_ne!(compound_shape_id.index1, 0);
+    assert_eq!(body_get_mass(&world, item_id), 0.0);
+
+    body_set_type(&mut world, item_id, BodyType::Dynamic);
     assert!(!world.locked);
-    assert_eq!(body_get_type(&world, body_id), BodyType::Static);
+    assert_eq!(body_get_type(&world, item_id), BodyType::Dynamic);
     assert_eq!(
-        world.bodies[get_body_full_id(&world, body_id) as usize].set_index,
-        STATIC_SET
+        world.bodies[get_body_full_id(&world, item_id) as usize].set_index,
+        AWAKE_SET
+    );
+    assert_eq!(body_get_mass(&world, item_id), compound_hull.base.volume);
+    assert!(body_is_awake(&world, item_id));
+
+    let start_y = body_get_position(&world, item_id).y;
+    for _ in 0..30 {
+        world.step(1.0 / 60.0, 4);
+    }
+    let falling_y = body_get_position(&world, item_id).y;
+    assert!(
+        falling_y < start_y - 0.5,
+        "dynamic compound should fall under gravity: start={start_y}, after={falling_y}"
+    );
+
+    // The cube is 1 m tall and the floor top is y = 0, so its resting centre is y = 0.5.
+    for _ in 0..180 {
+        world.step(1.0 / 60.0, 4);
+    }
+    let resting_y = body_get_position(&world, item_id).y;
+    assert!(
+        (resting_y - 0.5).abs() < 0.08,
+        "baked compound should collide with the static floor and rest at y=0.5, got {resting_y}"
+    );
+
+    // Switching back to static must restore the original static-compound organization:
+    // zero mass, the static solver set, and a live broad-phase proxy.
+    body_set_type(&mut world, item_id, BodyType::Static);
+    assert!(!world.locked);
+    assert_eq!(body_get_type(&world, item_id), BodyType::Static);
+    assert_eq!(
+        world.bodies[get_body_full_id(&world, item_id) as usize].set_index,
+        crate::solver_set::STATIC_SET
+    );
+    assert_eq!(body_get_mass(&world, item_id), 0.0);
+    let static_y = body_get_position(&world, item_id).y;
+    for _ in 0..10 {
+        world.step(1.0 / 60.0, 4);
+    }
+    assert_eq!(body_get_position(&world, item_id).y, static_y);
+    assert_ne!(
+        world.shapes[(compound_shape_id.index1 - 1) as usize].proxy_key,
+        crate::core::NULL_INDEX
+    );
+
+    // The static floor and its plain hull shape remain in the static tree.
+    assert_eq!(body_get_type(&world, floor_id), BodyType::Static);
+    assert_eq!(
+        world.bodies[get_body_full_id(&world, floor_id) as usize].set_index,
+        crate::solver_set::STATIC_SET
     );
 }
 

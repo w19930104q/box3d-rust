@@ -6,7 +6,7 @@
 use super::Shape;
 use crate::aabb::farthest_point_on_aabb;
 use crate::broad_phase::{proxy_type, BroadPhase};
-use crate::compound::compute_compound_aabb;
+use crate::compound::{compute_compound_aabb, compute_compound_mass};
 use crate::constants::speculative_distance;
 use crate::core::NULL_INDEX;
 use crate::geometry::{
@@ -157,6 +157,7 @@ pub fn compute_shape_mass(shape: &Shape) -> MassData {
         ShapeGeometry::Capsule(capsule) => compute_capsule_mass(capsule, shape.density),
         ShapeGeometry::Hull(hull) => compute_hull_mass(hull, shape.density),
         ShapeGeometry::Sphere(sphere) => compute_sphere_mass(sphere, shape.density),
+        ShapeGeometry::Compound(compound) => compute_compound_mass(compound, shape.density),
         _ => MassData::default(),
     }
 }

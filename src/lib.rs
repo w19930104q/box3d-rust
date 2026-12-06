@@ -186,6 +186,9 @@ mod broad_phase_tests;
 mod compound_tests;
 
 #[cfg(test)]
+mod compound_dynamic_tests;
+
+#[cfg(test)]
 mod contact_tests;
 
 #[cfg(test)]

@@ -41,10 +41,11 @@ pub fn body_set_type(world: &mut World, body_id: BodyId, type_: BodyType) {
         let mut shape_id = world.bodies[body_index as usize].head_shape_id;
         while shape_id != NULL_INDEX {
             let shape = &world.shapes[shape_id as usize];
-            if shape.shape_type() == ShapeType::Compound || shape.shape_type() == ShapeType::Height
-            {
-                // Setting the body type is not supported for bodies with compound/height shapes.
-                // C forgets to unlock here — clear that bug.
+            if shape.shape_type() == ShapeType::Height {
+                // Height-field terrain remains static-only. Baked compounds are supported
+                // through mass aggregation, compound pair expansion, and the existing
+                // child contact path. C returns without unlocking here; the Rust port
+                // clears the lock before returning.
                 world.locked = false;
                 return;
             }
@@ -161,7 +162,6 @@ pub fn body_set_type(world: &mut World, body_id: BodyId, type_: BodyType) {
     let mut shape_id = world.bodies[body_index as usize].head_shape_id;
     while shape_id != NULL_INDEX {
         let next_shape_id = world.shapes[shape_id as usize].next_shape_id;
-        debug_assert!(world.shapes[shape_id as usize].shape_type() != ShapeType::Compound);
 
         {
             let (shapes, broad_phase) = (&mut world.shapes, &mut world.broad_phase);
